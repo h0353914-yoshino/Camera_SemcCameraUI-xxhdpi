@@ -882,6 +882,8 @@ public class BaseLayout {
         this.mModeButtonShortcut.update(zExists);
         this.mMruButtonContainer = (MruButtonContainer) this.mHeadUpDisplay.findViewById(R.id.mru_button_container);
         if (this.mMruButtonContainer != null) {
+            // 修正（非原版行為）：記錄啟動模式是否為內部模式
+            this.mMruButtonContainer.setInInternalMode(ModeSelectorInternalMode.exists(capturingMode));
             this.mMruButtonContainer.setAvailability(!zExists);
         }
     }

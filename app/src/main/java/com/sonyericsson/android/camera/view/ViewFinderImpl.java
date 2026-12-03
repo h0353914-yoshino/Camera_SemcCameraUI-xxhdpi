@@ -3591,6 +3591,11 @@ public class ViewFinderImpl implements StateMachine.OnStateChangedListener, View
             this.mFocusRectangles.updateDevicePreviewSize(width, height);
             this.mFocusRectangles.clearExceptTouchFocus();
             this.mCapturingModeWhenLastSetupHeadDisplay = capturingMode;
+            // 修正（非原版行為）：切換模式時同步最近使用模式捷徑的內部模式狀態
+            if (getBaseLayout().getMruButtonContainer() != null) {
+                getBaseLayout().getMruButtonContainer()
+                        .setInInternalMode(ModeSelectorInternalMode.exists(capturingMode));
+            }
             applyShutterTriggerSettings();
             hideVideoSmileCaptureIndicator();
             setZoomRatio(0);

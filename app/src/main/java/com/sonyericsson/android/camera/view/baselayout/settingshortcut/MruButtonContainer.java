@@ -22,6 +22,8 @@ import java.util.List;
 
 public class MruButtonContainer extends FrameLayout {
     private boolean mIsAvailable;
+    // 修正（非原版行為）：目前位於慢動作等內部模式時，不顯示最近使用模式捷徑
+    private boolean mIsInInternalMode;
     private final Mode.OnStateChangeListener mModeChangeListener = new Mode.OnStateChangeListener() { // from class: com.sonyericsson.android.camera.view.baselayout.settingshortcut.MruButtonContainer.1
         @Override // com.sonyericsson.android.camera.view.modeselector.Mode.OnStateChangeListener
         public void onAvailabilityChanged(Mode mode, boolean z) {
@@ -93,8 +95,14 @@ public class MruButtonContainer extends FrameLayout {
         update();
     }
 
+    // 修正（非原版行為）：回到前景時模式清單重新載入會把可用狀態設回 true，需依目前模式擋下
+    public void setInInternalMode(boolean z) {
+        this.mIsInInternalMode = z;
+        update();
+    }
+
     public void update() {
-        if (this.mIsAvailable && this.mRequestVisible) {
+        if (this.mIsAvailable && this.mRequestVisible && !this.mIsInInternalMode) {
             if (this.mMruButton != null) {
                 this.mMruButton.setClickable(true);
             }

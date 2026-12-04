@@ -23,7 +23,12 @@ import java.util.Map;
 public class QrDetector {
     private static final long GET_FRAME_INTERVAL_MILLIS = 500;
     public static final String TAG = "QrDetector";
-    private boolean mIsStarted = false;
+    // 優化（非原版行為）：解碼改在鎖外進行，旗標改為 volatile
+    private volatile boolean mIsStarted = false;
+    // 優化（非原版行為）：每次開始/停止偵測遞增，用來丟棄過期的解碼結果
+    private volatile int mGeneration = 0;
+    // 優化（非原版行為）：解碼器只在工作執行緒使用，建立一次後重複使用
+    private MultiFormatReader mReader;
     private ImageRetriever mImageRetriever;
     private int mImageWidth;
     private int mImageHeight;
@@ -81,9 +86,12 @@ public class QrDetector {
     }
 
     public void startDetect(ImageRetriever imageRetriever) {
-        this.mImageRetriever = imageRetriever;
-        this.mScanResult = null;
-        this.mIsStarted = true;
+        synchronized (this.mBytesLock) {
+            this.mImageRetriever = imageRetriever;
+            this.mScanResult = null;
+            this.mIsStarted = true;
+            this.mGeneration++;
+        }
         postGetFrame();
     }
 
@@ -95,6 +103,7 @@ public class QrDetector {
             }
             this.mImageRetriever = null;
             this.mIsStarted = false;
+            this.mGeneration++;
         }
     }
 
@@ -103,15 +112,15 @@ public class QrDetector {
     }
 
     public void release() {
-        try {
-            this.mWorker.quit();
-        } catch (InterruptedException unused) {
-        }
+        // 優化（非原版行為）：不在呼叫端等待進行中的解碼結束
+        this.mWorker.quitWithoutWait();
     }
 
     /* JADX INFO: Access modifiers changed from: private */
     private void postGetFrame() {
         if (this.mScanResult == null) {
+            // 優化（非原版行為）：偵測器會重複使用，先移除舊排程避免出現兩條取像迴圈
+            this.mWorker.getHandler().removeCallbacks(this.mGetFrameTask);
             this.mWorker.getHandler().postDelayed(this.mGetFrameTask, GET_FRAME_INTERVAL_MILLIS);
             if (CamLog.VERBOSE) {
                 CamLog.d("Get frame posted with delay: " + GET_FRAME_INTERVAL_MILLIS);
@@ -142,15 +151,17 @@ public class QrDetector {
     }
 
     private Result detectResultFromSource(com.google.zxing.LuminanceSource luminanceSource) throws NotFoundException {
-        Map<DecodeHintType, Object> enumMap = new EnumMap<>(DecodeHintType.class);
-        enumMap.put(DecodeHintType.POSSIBLE_FORMATS, EnumSet.of(BarcodeFormat.QR_CODE));
-        enumMap.put(DecodeHintType.NEED_RESULT_POINT_CALLBACK, this.mResultPointCallback);
-        MultiFormatReader multiFormatReader = new MultiFormatReader();
-        multiFormatReader.setHints(enumMap);
+        if (this.mReader == null) {
+            Map<DecodeHintType, Object> enumMap = new EnumMap<>(DecodeHintType.class);
+            enumMap.put(DecodeHintType.POSSIBLE_FORMATS, EnumSet.of(BarcodeFormat.QR_CODE));
+            enumMap.put(DecodeHintType.NEED_RESULT_POINT_CALLBACK, this.mResultPointCallback);
+            this.mReader = new MultiFormatReader();
+            this.mReader.setHints(enumMap);
+        }
         try {
-            return multiFormatReader.decodeWithState(new BinaryBitmap(new HybridBinarizer(luminanceSource)));
+            return this.mReader.decodeWithState(new BinaryBitmap(new HybridBinarizer(luminanceSource)));
         } finally {
-            multiFormatReader.reset();
+            this.mReader.reset();
         }
     }
 
@@ -167,42 +178,65 @@ public class QrDetector {
 
         @Override // java.lang.Runnable
         public void run() {
-            if (QrDetector.this.mIsStarted) {
-                if (CamLog.VERBOSE) {
-                    CamLog.d("Starting QR detection");
-                }
-                synchronized (QrDetector.this.mBytesLock) {
-                    if (QrDetector.this.mImageWidth != this.width || QrDetector.this.mImageHeight != this.height
-                            || QrDetector.this.mYuvBytes == null) {
-                        QrDetector.this.mImageWidth = this.width;
-                        QrDetector.this.mImageHeight = this.height;
-                        QrDetector.this.mYuvBytes = new byte[(this.width * this.height * 3) / 2];
-                    }
-                    if (QrDetector.this.mYuvBytes.length == this.mYuvBuffer.remaining()) {
-                        this.mYuvBuffer.get(QrDetector.this.mYuvBytes);
-                        final Result resultDetect = QrDetector.this.Detect(QrDetector.this.mYuvBytes);
-                        if (resultDetect != null) {
-                            QrDetector.this.mScanResult = resultDetect;
-                            if (QrDetector.this.mListener != null) {
-                                if (QrDetector.this.mResultScheduler != null) {
-                                    QrDetector.this.mResultScheduler.post(new Runnable() { // from class: com.sonyericsson.android.camera.qrdetection.QrDetector.DetectRunnable.1
-                                        @Override // java.lang.Runnable
-                                        public void run() {
-                                            QrDetector.this.mListener.onDetectResult(resultDetect);
-                                        }
-                                    });
-                                } else {
-                                    QrDetector.this.mListener.onDetectResult(resultDetect);
-                                }
-                            }
-                        }
-                    } else if (CamLog.VERBOSE) {
-                        CamLog.d("Frame size mismatch: expected=" + QrDetector.this.mYuvBytes.length
-                                + " actual=" + this.mYuvBuffer.remaining());
-                    }
-                }
-                QrDetector.this.postGetFrame();
+            if (!QrDetector.this.mIsStarted) {
+                return;
             }
+            if (CamLog.VERBOSE) {
+                CamLog.d("Starting QR detection");
+            }
+            // 優化（非原版行為）：鎖內只複製影格，解碼在鎖外，避免 stopDetect() 被解碼時間卡住
+            final int generation;
+            byte[] frame = null;
+            synchronized (QrDetector.this.mBytesLock) {
+                generation = QrDetector.this.mGeneration;
+                if (QrDetector.this.mImageWidth != this.width || QrDetector.this.mImageHeight != this.height
+                        || QrDetector.this.mYuvBytes == null) {
+                    QrDetector.this.mImageWidth = this.width;
+                    QrDetector.this.mImageHeight = this.height;
+                    QrDetector.this.mYuvBytes = new byte[(this.width * this.height * 3) / 2];
+                }
+                if (QrDetector.this.mYuvBytes.length == this.mYuvBuffer.remaining()) {
+                    this.mYuvBuffer.get(QrDetector.this.mYuvBytes);
+                    frame = QrDetector.this.mYuvBytes;
+                } else if (CamLog.VERBOSE) {
+                    CamLog.d("Frame size mismatch: expected=" + QrDetector.this.mYuvBytes.length
+                            + " actual=" + this.mYuvBuffer.remaining());
+                }
+            }
+            if (frame != null) {
+                final Result resultDetect = QrDetector.this.Detect(frame);
+                synchronized (QrDetector.this.mBytesLock) {
+                    if (generation != QrDetector.this.mGeneration) {
+                        // 解碼期間已停止或重新開始，丟棄結果（新的取像迴圈由 startDetect() 排程）
+                        return;
+                    }
+                    if (resultDetect != null) {
+                        QrDetector.this.mScanResult = resultDetect;
+                    }
+                }
+                if (resultDetect != null) {
+                    deliverResult(resultDetect, generation);
+                }
+            }
+            QrDetector.this.postGetFrame();
+        }
+
+        private void deliverResult(final Result result, final int generation) {
+            if (QrDetector.this.mListener == null) {
+                return;
+            }
+            if (QrDetector.this.mResultScheduler == null) {
+                QrDetector.this.mListener.onDetectResult(result);
+                return;
+            }
+            QrDetector.this.mResultScheduler.post(new Runnable() {
+                @Override // java.lang.Runnable
+                public void run() {
+                    if (generation == QrDetector.this.mGeneration) {
+                        QrDetector.this.mListener.onDetectResult(result);
+                    }
+                }
+            });
         }
     }
 }

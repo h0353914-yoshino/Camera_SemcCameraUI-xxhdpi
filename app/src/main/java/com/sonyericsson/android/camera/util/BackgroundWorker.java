@@ -37,6 +37,12 @@ public class BackgroundWorker {
         return this.mHandler;
     }
 
+    // 優化（非原版行為）：只要求結束，不阻塞呼叫端等待
+    public void quitWithoutWait() {
+        this.mLooper.quitSafely();
+        this.mExecutor.shutdown();
+    }
+
     public void quit() throws InterruptedException {
         this.mLooper.quitSafely();
         this.mExecutor.shutdown();

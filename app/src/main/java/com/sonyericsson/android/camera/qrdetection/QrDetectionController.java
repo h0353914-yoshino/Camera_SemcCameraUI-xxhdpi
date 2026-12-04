@@ -109,8 +109,7 @@ public class QrDetectionController {
             if (this.mQrDetector.isStarted()) {
                 this.mQrDetector.stopDetect();
             }
-            this.mQrDetector.release();
-            this.mQrDetector = null;
+            // 優化（非原版行為）：停止預覽時保留偵測器與工作執行緒，到 release() 才銷毀
         }
     }
 

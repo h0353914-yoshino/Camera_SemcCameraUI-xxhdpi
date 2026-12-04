@@ -185,6 +185,21 @@ public class SavingTaskManager {
             boolean zStoreData;
             try {
                 int iVerifyImageDataBeforeStoring = verifyImageDataBeforeStoring(photoSavingRequest, uri);
+                // 優化（非原版行為）：一般拍照時，寫檔前先交給背景執行緒解碼縮圖
+                String prefetchPath = null;
+                // userdebug 版可用 adb shell setprop log.tag.CamNoThumbPrefetch DEBUG 關閉，方便 A/B 量測
+                if ("file".equalsIgnoreCase(uri.getScheme())
+                        && photoSavingRequest.common.savedFileType == SavedFileType.PHOTO
+                        && !(CamLog.DEBUG && android.util.Log.isLoggable("CamNoThumbPrefetch", android.util.Log.DEBUG))) {
+                    prefetchPath = uri.getPath();
+                    if (photoSavingRequest.isImageReaderUsing()) {
+                        com.sonyericsson.cameracommon.contentsview.ThumbnailFactory.prefetchPhotoThumbnail(
+                                prefetchPath, photoSavingRequest.getImageReaderData(), null);
+                    } else {
+                        com.sonyericsson.cameracommon.contentsview.ThumbnailFactory.prefetchPhotoThumbnail(
+                                prefetchPath, null, photoSavingRequest.getImageData());
+                    }
+                }
                 if (photoSavingRequest.isImageReaderUsing()) {
                     zStoreData = SavingTaskManager.this.new ImageToFile(photoSavingRequest.getImageReaderData(), uri).storeData(null);
                     photoSavingRequest.close();
@@ -196,6 +211,10 @@ public class SavingTaskManager {
                 }
                 if (CamLog.DEBUG && zStoreData) {
                     verifyImageDataAfterStoring(iVerifyImageDataBeforeStoring, uri);
+                }
+                if (!zStoreData) {
+                    // 優化（非原版行為）：存檔失敗時丟掉預先解碼的縮圖
+                    com.sonyericsson.cameracommon.contentsview.ThumbnailFactory.discardPrefetchedThumbnail(prefetchPath);
                 }
                 return zStoreData;
             } catch (IllegalStateException e) {

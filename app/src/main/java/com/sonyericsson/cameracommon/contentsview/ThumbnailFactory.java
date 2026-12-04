@@ -8,12 +8,118 @@ import android.media.MediaMetadataRetriever;
 import android.net.Uri;
 import android.os.ParcelFileDescriptor;
 import com.sonyericsson.android.camera.util.CamLog;
+import java.nio.ByteBuffer;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 public class ThumbnailFactory {
     private static final int MAX_NUM_PIXELS_MICRO_THUMBNAIL = 19200;
     public static final String TAG = "ThumbnailFactory";
     public static final int TARGET_SIZE_MICRO_THUMBNAIL = 96;
     private static final int UNCONSTRAINED = -1;
+
+    // 優化（非原版行為）：存檔時就在背景把 JPEG 縮小解碼，和寫檔、寫 MediaStore 同時進行。
+    // 縮圖仍然等存檔完成、DataLoader 來要時才顯示，只是不必再從檔案重新解碼。
+    private static final int PREFETCH_MAX_ENTRIES = 4;
+    private static final long PREFETCH_WAIT_MS = 1000;
+    private static final Map<String, Future<Bitmap>> sPrefetched = new LinkedHashMap<>();
+    private static ExecutorService sPrefetchExecutor;
+
+    // 優化（非原版行為）：在存檔執行緒呼叫。複製一份 JPEG（來源 ByteBuffer 存完就會關閉），
+    // 再交給背景執行緒解碼。不改動來源 buffer 的 position。
+    public static void prefetchPhotoThumbnail(String path, ByteBuffer buffer, byte[] data) {
+        if (path == null) {
+            return;
+        }
+        final byte[] jpeg;
+        try {
+            if (data != null) {
+                jpeg = data;
+            } else if (buffer != null) {
+                ByteBuffer dup = buffer.duplicate();
+                jpeg = new byte[dup.remaining()];
+                dup.get(jpeg);
+            } else {
+                return;
+            }
+        } catch (OutOfMemoryError | RuntimeException e) {
+            CamLog.w("prefetchPhotoThumbnail() copy failed: " + e);
+            return;
+        }
+        synchronized (sPrefetched) {
+            if (sPrefetchExecutor == null) {
+                sPrefetchExecutor = Executors.newSingleThreadExecutor(r -> {
+                    Thread t = new Thread(r, "ThumbPrefetch");
+                    t.setPriority(Thread.NORM_PRIORITY);
+                    return t;
+                });
+            }
+            Future<Bitmap> future = sPrefetchExecutor.submit(() -> decodeMicroSource(jpeg));
+            sPrefetched.remove(path);
+            sPrefetched.put(path, future);
+            while (sPrefetched.size() > PREFETCH_MAX_ENTRIES) {
+                String oldest = sPrefetched.keySet().iterator().next();
+                sPrefetched.remove(oldest).cancel(false);
+            }
+        }
+    }
+
+    // 優化（非原版行為）：存檔失敗時丟掉預先解碼的結果
+    public static void discardPrefetchedThumbnail(String path) {
+        if (path == null) {
+            return;
+        }
+        synchronized (sPrefetched) {
+            Future<Bitmap> future = sPrefetched.remove(path);
+            if (future != null) {
+                future.cancel(false);
+            }
+        }
+    }
+
+    // 優化（非原版行為）：取出預先解碼的結果；沒有、逾時或失敗時回傳 null，改走原本從檔案解碼的路徑
+    private static Bitmap takePrefetchedThumbnail(String path) {
+        if (path == null) {
+            return null;
+        }
+        Future<Bitmap> future;
+        synchronized (sPrefetched) {
+            future = sPrefetched.remove(path);
+        }
+        if (future == null) {
+            return null;
+        }
+        try {
+            Bitmap bitmap = future.get(PREFETCH_WAIT_MS, TimeUnit.MILLISECONDS);
+            if (CamLog.DEBUG) {
+                CamLog.d("createMicroThumbnail() use prefetched thumbnail: " + path);
+            }
+            return bitmap;
+        } catch (Exception e) {
+            future.cancel(false);
+            CamLog.w("createMicroThumbnail() prefetched thumbnail unavailable: " + e);
+            return null;
+        }
+    }
+
+    // 優化（非原版行為）：與 decodeBitmapFromUri() 相同的取樣規則，只是來源改成記憶體中的 JPEG
+    private static Bitmap decodeMicroSource(byte[] jpeg) {
+        BitmapFactory.Options options = new BitmapFactory.Options();
+        options.inJustDecodeBounds = true;
+        BitmapFactory.decodeByteArray(jpeg, 0, jpeg.length, options);
+        if (options.outWidth <= 0 || options.outHeight <= 0) {
+            return null;
+        }
+        options.inSampleSize = computeSampleSize(options, TARGET_SIZE_MICRO_THUMBNAIL, MAX_NUM_PIXELS_MICRO_THUMBNAIL);
+        options.inJustDecodeBounds = false;
+        options.inDither = false;
+        options.inPreferredConfig = Bitmap.Config.ARGB_8888;
+        return BitmapFactory.decodeByteArray(jpeg, 0, jpeg.length, options);
+    }
 
     public static Bitmap createMicroThumbnail(Context context, com.sonyericsson.cameracommon.contentsview.contents.Content.ContentInfo contentInfo) {
         Bitmap bitmap;
@@ -24,7 +130,11 @@ public class ThumbnailFactory {
         try {
             int i = contentInfo.mType;
             if (i == 1 || i == 3) {
-                bitmap = decodeBitmapFromUri(context, contentInfo.mOriginalUri);
+                // 優化（非原版行為）：先用存檔時預先解碼的結果
+                bitmap = takePrefetchedThumbnail(contentInfo.mOriginalPath);
+                if (bitmap == null) {
+                    bitmap = decodeBitmapFromUri(context, contentInfo.mOriginalUri);
+                }
                 if (bitmap == null) {
                     BitmapFactory.Options options = new BitmapFactory.Options();
                     options.inSampleSize = 1;

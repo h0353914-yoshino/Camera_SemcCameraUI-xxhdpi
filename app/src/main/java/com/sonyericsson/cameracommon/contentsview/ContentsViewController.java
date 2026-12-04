@@ -303,6 +303,10 @@ public class ContentsViewController implements Storage.StorageStateListener, Con
         if (contentPalletSearchPallet != null) {
             contentPalletSearchPallet.set(content, bitmap);
             removeExcessiveView(i);
+            // 優化（非原版行為）：量測用，記錄正式縮圖設定到畫面的時間點
+            if (CamLog.DEBUG) {
+                CamLog.d("final thumbnail set requestId:" + i);
+            }
         }
         if (this.mThumbnailStateListener != null) {
             this.mThumbnailStateListener.onThumbnailCreated(content);

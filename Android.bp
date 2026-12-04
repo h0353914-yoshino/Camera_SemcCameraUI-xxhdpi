@@ -286,8 +286,13 @@ android_app {
         "libimageprocessorjni",
     ],
 
+    // 優化（非原版行為）：與 Gradle 版共用 R8 規則，開啟 shrink 與 optimize，不做混淆
     optimize: {
-        enabled: false,
+        enabled: true,
+        shrink: true,
+        optimize: true,
+        obfuscate: false,
+        proguard_flags_files: ["app/proguard-rules.pro"],
     },
 
     // Disable <uses-library> enforcement - Sony-specific shared libraries

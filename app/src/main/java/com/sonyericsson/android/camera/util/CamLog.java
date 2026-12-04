@@ -26,13 +26,17 @@ public class CamLog {
     }
 
     public static void d(String... strArr) {
-        if (DEBUG || Log.isLoggable(GLOBAL_TAG, 3)) {
+        // 優化（非原版行為）：userdebug 版預設不再輸出除錯記錄（每行都要抓 stack trace）。
+        // 需要時執行：adb shell setprop log.tag.CameraApp DEBUG
+        if (Log.isLoggable(GLOBAL_TAG, Log.DEBUG)) {
             Log.d(GLOBAL_TAG, makeLogStringWithLongInfo(strArr));
         }
     }
 
     public static void d(String str, Throwable th) {
-        if (DEBUG || Log.isLoggable(GLOBAL_TAG, 3)) {
+        // 優化（非原版行為）：userdebug 版預設不再輸出除錯記錄（每行都要抓 stack trace）。
+        // 需要時執行：adb shell setprop log.tag.CameraApp DEBUG
+        if (Log.isLoggable(GLOBAL_TAG, Log.DEBUG)) {
             Log.d(GLOBAL_TAG, makeLogStringWithLongInfo(str), th);
         }
     }

@@ -1945,17 +1945,26 @@ public class StateMachine {
         private final FastCapture mFastCapture;
         private boolean mIsCameraOpened;
         private boolean mIsEvfPrepared;
-        private final CameraDeviceHandler.CameraSessionId mSessionId;
+        private final CapturingMode mTargetCapturingMode;
+        private CameraDeviceHandler.CameraSessionId mSessionId;
 
-        private StateCameraSwitching(CameraDeviceHandler.CameraSessionId cameraSessionId, FastCapture fastCapture) {
+        private StateCameraSwitching(CapturingMode capturingMode, FastCapture fastCapture) {
             super();
             this.mIsEvfPrepared = false;
             this.mIsCameraOpened = false;
             this.mCaptureState = CaptureState.STATE_CAMERA_SWITCHING;
-            this.mSessionId = cameraSessionId;
+            this.mTargetCapturingMode = capturingMode;
             this.mFastCapture = fastCapture;
             StateMachine.this.mHandler.removeCallbacks(StateMachine.this.mNotifyResumeTimeoutTask);
             StateMachine.this.mHandler.postDelayed(StateMachine.this.mNotifyResumeTimeoutTask, 7000L);
+        }
+
+        // 修正（非原版順序）：舊狀態 exit() 會提交參數，必須等它在舊 session 上完成後才能準備新鏡頭，
+        // 否則新鏡頭的參數會拿舊 CameraDevice 驗證而閃退
+        @Override // com.sonyericsson.android.camera.controller.StateMachine.State
+        public void entry() {
+            this.mSessionId = StateMachine.this.mActivity.prepareCameraDeviceHandler(this.mFastCapture,
+                    this.mTargetCapturingMode, StateMachine.this.mUserSettings);
         }
 
         private void moveStateIfCaptureReady() {
@@ -6180,9 +6189,7 @@ public class StateMachine {
             return;
         }
         setCurrentCapturingMode(capturingMode);
-        changeTo(new StateCameraSwitching(
-                this.mActivity.prepareCameraDeviceHandler(FastCapture.LAUNCH_ONLY, capturingMode, this.mUserSettings),
-                FastCapture.LAUNCH_ONLY), new Object[0]);
+        changeTo(new StateCameraSwitching(capturingMode, FastCapture.LAUNCH_ONLY), new Object[0]);
         this.mViewFinder.notifyOnEvfPrepared();
     }
 

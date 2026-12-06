@@ -20,7 +20,7 @@ public class VariableIndex {
     }
 
     public float getRatio() {
-        return this.mIndex / this.mMaxIndex;
+        return ((float) this.mIndex) / this.mMaxIndex;
     }
 
     void setIndex(int i) {
